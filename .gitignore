@@ -1,13 +1,24 @@
-﻿# Godot 4+
+# Godot 4+
 .godot/
-/android/
+
+# 第三方编辑器插件（本地保留，不提交到仓库）
+addons/godot_mcp/
+
+# Android 构建中间产物（Gradle 自动生成，clean 时重建）
+/android/build/
+android/plugins/AppListPlugin/*.aar
+android/plugins/AppListPlugin/aar_staging_new/
+android/plugins/AppListPlugin/build_tmp/
 
 # 构建产物（APK 走 GitHub Releases）
-build/*.apk
-build/*.apk.idsig
-build/*.aab
-build/*.keystore
-build/*.jks
+/build/*.apk
+/build/*.apk.idsig
+/build/*.aab
+/build/*.keystore
+/build/*.jks
+
+# 开发备份文件
+*.bak
 
 # 系统临时文件
 *.log

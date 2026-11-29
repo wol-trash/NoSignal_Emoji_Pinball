@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  AppListPlugin 的清单：只声明「读取已安装应用」所需的可见性 + Godot 插件注册 meta-data。
+  - QUERY_ALL_PACKAGES：Android 11+ (API 30+) 读取全部已安装应用
+  - <queries>：老系统 / 未授予该权限时，仍能查询 LAUNCHER 与 HOME 两类应用
+  - godot plugin meta-data：Godot 4 Gradle 构建扫描此节点自动注册插件为单例
+  不声明任何写系统设置的权限。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+    </queries>
+
+    <application>
+        <!-- Godot 4 插件注册：Gradle 构建时扫描此节点，自动实例化 AppListPlugin 并注册为单例 -->
+        <meta-data
+            android:name="org.godotengine.godot.plugin"
+            android:value="com.nosignal.applist.AppListPlugin" />
+    </application>
+
+</manifest>

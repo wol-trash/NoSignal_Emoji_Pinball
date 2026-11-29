@@ -1,0 +1,5 @@
+[config]
+
+name="AppListPlugin"
+binary_type="local"
+binary="AppListPlugin-release.aar"
