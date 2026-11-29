@@ -1,0 +1,300 @@
+extends Control
+## 底部桌板：呼出/收起动画、三分类 Tab、占位列表、手动焦点导航（开发书 §10/§11/§13）
+## v1.0 阶段二：占位条目；真实数据/懒加载阶段三，退出弹窗阶段四
+
+# ---- 关键常量 ----
+const BOARD_HEIGHT := 270
+const ANIM_DURATION := 0.2
+const BOARD_BG_COLOR := Color(0.82, 0.83, 0.86, 0.42)
+const NOISE_ALPHA := 0.05
+const NOISE_SIZE := 128
+const TAB_SCALE_SELECTED := 1.08
+const TAB_TWEEN_TIME := 0.1
+const PLACEHOLDER_COUNT := 40
+const GRID_COLUMNS := 8
+
+enum State { HIDDEN, SHOWN, ANIMATING }
+
+var state: State = State.HIDDEN
+var current_tab := 0
+var _tween: Tween = null
+var _tab_tweens: Array = []
+var _focusables: Array = []
+
+@onready var noise_rect: TextureRect = $NoiseRect
+@onready var tabs: Array = [$TabBar/TabAll, $TabBar/TabTV, $TabBar/TabEmoji]
+@onready var content_scroll: ScrollContainer = $ContentScroll
+@onready var item_list: GridContainer = $ContentScroll/ItemList
+@onready var exit_button: Button = $ExitButton
+
+var _style_tab_normal: StyleBoxFlat
+var _style_tab_selected: StyleBoxFlat
+var _style_focus: StyleBoxFlat
+
+
+func _ready() -> void:
+	# 初始收起：面板推到屏幕下方（offset_top=0 时锚点在底边，整板在屏外）
+	offset_top = 0.0
+	_tab_tweens.resize(tabs.size())
+	_build_styles()
+	_build_tab_labels()  # 独立 Label 子节点承载 Tab 文字（绕过 Button 字体色主题问题）
+	_build_noise_texture()
+	_build_placeholder_items()
+	_collect_focusables()
+	_set_focus_enabled(false)
+	# 延迟到首帧布局后再设初始 Tab：_ready 内布局未完成，scale 会被首次容器排序重置
+	select_tab.call_deferred(0, false)
+	build_focus_nav()
+	# Tab 按钮确认键触发选中（阶段二：仅切换分类，不加载数据；数据加载阶段三）
+	for i in tabs.size():
+		tabs[i].pressed.connect(_on_tab_pressed.bind(i))
+	exit_button.pressed.connect(_on_exit_pressed)
+
+
+func _on_tab_pressed(idx: int) -> void:
+	# 遥控器确认键在 Tab 上的响应：切换选中态，保证 ui_accept 有实际行为
+	select_tab(idx, true)
+
+
+# ---------- 外观资源（一次性创建，运行期零分配） ----------
+
+func _build_styles() -> void:
+	_style_tab_normal = StyleBoxFlat.new()
+	_style_tab_normal.bg_color = Color(0.12, 0.13, 0.16, 0.95)
+	_style_tab_normal.set_corner_radius_all(30)
+	_style_tab_normal.content_margin_left = 24
+	_style_tab_normal.content_margin_right = 24
+
+	_style_tab_selected = StyleBoxFlat.new()
+	_style_tab_selected.bg_color = Color(1, 1, 1, 1)
+	_style_tab_selected.set_corner_radius_all(30)
+	_style_tab_selected.content_margin_left = 24
+	_style_tab_selected.content_margin_right = 24
+
+	# 焦点样式：亮黄描边，全桌板通用（电视端焦点必须清晰可见）
+	_style_focus = StyleBoxFlat.new()
+	_style_focus.bg_color = Color(1, 1, 1, 0.06)
+	_style_focus.border_color = Color(1, 0.85, 0.2, 1)
+	_style_focus.set_border_width_all(4)
+	_style_focus.set_corner_radius_all(10)
+
+	for t in tabs:
+		t.add_theme_stylebox_override("focus", _style_focus)
+	exit_button.add_theme_stylebox_override("focus", _style_focus)
+
+
+## 为每个 Tab 创建独立 Label 子节点承载文字。
+## 真机实证 Godot 4 Button 的 font_color 主题 override 在 Android 上不生效（StyleBox 生效但文字色失效），
+## 故用 Label 子节点直接控制颜色，彻底绕过 Button 主题系统。
+func _build_tab_labels() -> void:
+	for t in tabs:
+		var lbl := Label.new()
+		lbl.text = t.text
+		t.text = ""  # 清空 Button 原生文字，避免双重渲染
+		lbl.name = "TabLabel"
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE  # 不拦截按钮点击
+		# 锚点居中 + 全铺，Label 内文字居中
+		lbl.anchor_left = 0.0
+		lbl.anchor_top = 0.0
+		lbl.anchor_right = 1.0
+		lbl.anchor_bottom = 1.0
+		lbl.offset_left = 0.0
+		lbl.offset_top = 0.0
+		lbl.offset_right = 0.0
+		lbl.offset_bottom = 0.0
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		lbl.add_theme_font_size_override("font_size", 28)
+		t.add_child(lbl)
+		t.set_meta("tab_label", lbl)
+
+
+func _build_noise_texture() -> void:
+	var noise := FastNoiseLite.new()
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX
+	noise.frequency = 0.35
+	var img := Image.create(NOISE_SIZE, NOISE_SIZE, false, Image.FORMAT_L8)
+	for y in NOISE_SIZE:
+		for x in NOISE_SIZE:
+			var v := noise.get_noise_2d(float(x), float(y)) * 0.5 + 0.5
+			img.set_pixel(x, y, Color(v, v, v))
+	noise_rect.texture = ImageTexture.create_from_image(img)
+	noise_rect.modulate = Color(1, 1, 1, NOISE_ALPHA)
+
+
+func _build_placeholder_items() -> void:
+	for i in PLACEHOLDER_COUNT:
+		var b := Button.new()
+		b.text = "占位 %02d" % (i + 1)
+		b.custom_minimum_size = Vector2(200, 52)
+		b.focus_mode = Control.FOCUS_ALL
+		b.add_theme_stylebox_override("focus", _style_focus)
+		b.focus_entered.connect(_on_item_focus_entered.bind(b))
+		item_list.add_child(b)
+
+
+# ---------- 呼出 / 收起 ----------
+
+func toggle() -> void:
+	match state:
+		State.HIDDEN:
+			open()
+		State.SHOWN:
+			close()
+		# ANIMATING：吞掉重复触发，防状态错乱
+
+
+func open() -> void:
+	if state != State.HIDDEN:
+		return
+	state = State.ANIMATING
+	# 呼出时重刷选中样式：_ready 期布局未就绪，scale 会被首次容器排序重置
+	select_tab(current_tab, false)
+	_kill_tween()
+	_tween = create_tween()
+	_tween.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	_tween.tween_property(self, "offset_top", -float(BOARD_HEIGHT), ANIM_DURATION)
+	_tween.finished.connect(_on_open_finished)
+
+
+func close() -> void:
+	if state != State.SHOWN:
+		return
+	state = State.ANIMATING
+	_kill_tween()
+	_set_focus_enabled(false)  # 动画开始即锁焦点，防中途误触
+	tabs[current_tab].release_focus()
+	_tween = create_tween()
+	_tween.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	_tween.tween_property(self, "offset_top", 0.0, ANIM_DURATION)
+	_tween.finished.connect(_on_close_finished)
+
+
+func _on_open_finished() -> void:
+	state = State.SHOWN
+	_set_focus_enabled(true)  # 动画结束才恢复交互（§10.1）
+	tabs[current_tab].grab_focus()
+
+
+func _on_close_finished() -> void:
+	state = State.HIDDEN
+
+
+func _kill_tween() -> void:
+	if _tween and _tween.is_valid():
+		_tween.kill()
+
+
+# ---------- Tab 切换 ----------
+
+func select_tab(idx: int, animate: bool = true) -> void:
+	current_tab = idx
+	for i in tabs.size():
+		var t: Button = tabs[i]
+		var selected := i == idx
+		t.add_theme_stylebox_override("normal", _style_tab_selected if selected else _style_tab_normal)
+		# 文字色通过独立 Label 子节点控制（真机实证 Button 字体色 override 在 Android 无效）
+		var tc := Color(0, 0, 0, 1) if selected else Color(1, 1, 1, 1)
+		var lbl: Label = t.get_meta("tab_label")
+		lbl.add_theme_color_override("font_color", tc)
+		# 选中放大动效：pivot 居中，scale 1.0 ↔ 1.08
+		t.pivot_offset = t.size * 0.5
+		var old_tw = _tab_tweens[i]
+		if old_tw != null and is_instance_valid(old_tw) and old_tw.is_valid():
+			old_tw.kill()
+		var target_scale := Vector2.ONE * (TAB_SCALE_SELECTED if selected else 1.0)
+		if animate:
+			var tw := create_tween()
+			tw.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+			tw.tween_property(t, "scale", target_scale, TAB_TWEEN_TIME)
+			_tab_tweens[i] = tw
+		else:
+			t.scale = target_scale
+	build_focus_nav()
+
+
+# ---------- 手动焦点导航（§13：显式邻居，禁依赖默认寻路） ----------
+
+func build_focus_nav() -> void:
+	# Tab 行：左右互指
+	for i in tabs.size():
+		var t: Button = tabs[i]
+		var left_i := i - 1
+		var right_i := i + 1
+		t.focus_neighbor_left = t.get_path_to(tabs[left_i]) if left_i >= 0 else NodePath("")
+		t.focus_neighbor_right = t.get_path_to(tabs[right_i]) if right_i < tabs.size() else NodePath("")
+
+	var items := item_list.get_children()
+	if items.is_empty():
+		return
+	var rows := ceili(float(items.size()) / GRID_COLUMNS)
+
+	for i in items.size():
+		var item: Control = items[i]
+		var row := i / GRID_COLUMNS
+		var col := i % GRID_COLUMNS
+
+		# 左右
+		item.focus_neighbor_left = item.get_path_to(items[i - 1]) if col > 0 else NodePath("")
+		item.focus_neighbor_right = item.get_path_to(items[i + 1]) if col < GRID_COLUMNS - 1 and i + 1 < items.size() else NodePath("")
+		# 上：首行 → 当前 Tab；其余 → 上一行同列
+		if row == 0:
+			item.focus_neighbor_top = item.get_path_to(tabs[current_tab])
+		else:
+			item.focus_neighbor_top = item.get_path_to(items[i - GRID_COLUMNS])
+		# 下：末行 → ExitButton；其余 → 下一行同列
+		var down_i := i + GRID_COLUMNS
+		if row == rows - 1 or down_i >= items.size():
+			item.focus_neighbor_bottom = item.get_path_to(exit_button)
+		else:
+			item.focus_neighbor_bottom = item.get_path_to(items[down_i])
+
+	# Tab.down → 首行对应列（0/1/2 映射到列 1/4/7）
+	for i in tabs.size():
+		var col_map: int = clampi(i * 3 + 1, 0, GRID_COLUMNS - 1)
+		tabs[i].focus_neighbor_bottom = tabs[i].get_path_to(items[col_map])
+
+	# ExitButton.up → 末行中间列
+	var last_row_start := (rows - 1) * GRID_COLUMNS
+	var mid: int = mini(last_row_start + GRID_COLUMNS / 2, items.size() - 1)
+	exit_button.focus_neighbor_top = exit_button.get_path_to(items[mid])
+
+	# 边缘死角映射（开发书 §13.1）：
+	# 1) Emoji Tab 按右 → 退出软件；2) 第一行最右 items[7] 按右 → 退出软件
+	tabs[2].focus_neighbor_right = tabs[2].get_path_to(exit_button)
+	items[7].focus_neighbor_right = items[7].get_path_to(exit_button)
+	# 退出软件 按左 → 第一行最右；按下 → 末行中间（与 up 对称，形成闭环）
+	exit_button.focus_neighbor_left = exit_button.get_path_to(items[7])
+	exit_button.focus_neighbor_bottom = exit_button.get_path_to(items[mid])
+
+
+# ---------- 焦点辅助 ----------
+
+func _collect_focusables() -> void:
+	_focusables.clear()
+	for t in tabs:
+		_focusables.append(t)
+	for c in item_list.get_children():
+		_focusables.append(c)
+	_focusables.append(exit_button)
+
+
+func _set_focus_enabled(enabled: bool) -> void:
+	var mode := Control.FOCUS_ALL if enabled else Control.FOCUS_NONE
+	for c in _focusables:
+		c.focus_mode = mode
+
+
+## 滚动跟随兜底（§13.2）：焦点项越出可视区则滚动对齐
+func _on_item_focus_entered(ctrl: Control) -> void:
+	var r := ctrl.get_global_rect()
+	var view := content_scroll.get_global_rect()
+	if r.position.y < view.position.y:
+		content_scroll.scroll_vertical -= int(view.position.y - r.position.y)
+	elif r.end.y > view.end.y:
+		content_scroll.scroll_vertical += int(r.end.y - view.end.y)
+
+
+func _on_exit_pressed() -> void:
+	# 阶段二占位：绝不退出；阶段四接 ExitConfirm 弹窗（开发书 §14 分层第 1 层）
+	print("[BoardPanel] 退出功能待开发")

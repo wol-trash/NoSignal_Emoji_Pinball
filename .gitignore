@@ -1,0 +1,15 @@
+﻿# Godot 4+
+.godot/
+/android/
+
+# 构建产物（APK 走 GitHub Releases）
+build/*.apk
+build/*.apk.idsig
+build/*.aab
+build/*.keystore
+build/*.jks
+
+# 系统临时文件
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,554 @@
+extends Control
+## 底部桌板：呼出/收起动画、三分类 Tab、真实数据列表、手动焦点导航（开发书 §10/§11/§13）
+## v1.1 阶段三：占位数据已移除，改由 data/items.json + ItemsDB 驱动；退出弹窗阶段四
+
+# ---- 关键常量 ----
+const BOARD_HEIGHT := 270
+const ANIM_DURATION := 0.2
+const BOARD_BG_COLOR := Color(0.82, 0.83, 0.86, 0.42)
+const NOISE_ALPHA := 0.05
+const NOISE_SIZE := 128
+const TAB_SCALE_SELECTED := 1.08
+const TAB_TWEEN_TIME := 0.1
+const GRID_COLUMNS := 8
+const CELL_SIZE := Vector2(200, 52)
+const TAB_CATEGORIES := ["all", "tv", "emoji"]
+
+signal item_activated(item: Dictionary)
+
+enum State { HIDDEN, SHOWN, ANIMATING }
+
+var state: State = State.HIDDEN
+var current_tab := 0
+var _tween: Tween = null
+var _tab_tweens: Array = []
+var _focusables: Array = []
+
+@onready var noise_rect: TextureRect = $NoiseRect
+@onready var tabs: Array = [$TabBar/TabAll, $TabBar/TabTV, $TabBar/TabEmoji]
+@onready var content_scroll: ScrollContainer = $ContentScroll
+@onready var item_list: Control = $ContentScroll/ItemList
+@onready var exit_button: Button = $ExitButton
+
+var _style_tab_normal: StyleBoxFlat
+var _style_tab_selected: StyleBoxFlat
+var _style_focus: StyleBoxFlat
+var _style_cell_normal: StyleBoxFlat
+var _style_cell_pressed: StyleBoxFlat
+var _style_cell_no_signal: StyleBoxFlat
+var _built_category := ""  # 已构建的分类，防同一分类重复重建
+# 重建耗时明细（性能诊断用，真机 logcat 输出）
+var _tp := {"btn": 0, "lbl": 0, "font": 0, "attach": 0, "grid": 0}
+
+
+func _ready() -> void:
+	# 初始收起：面板推到屏幕下方（offset_top=0 时锚点在底边，整板在屏外）
+	offset_top = 0.0
+	_tab_tweens.resize(tabs.size())
+	_build_styles()
+	_build_tab_labels()  # 独立 Label 子节点承载 Tab 文字（绕过 Button 字体色主题问题）
+	_build_noise_texture()
+	_rebuild_items(TAB_CATEGORIES[current_tab])
+	_bench_cells.call_deferred()  # 临时性能诊断（可见态栅格化成本，定位后移除）
+	_collect_focusables()
+	_set_focus_enabled(false)
+	# 延迟到首帧布局后再设初始 Tab：_ready 内布局未完成，scale 会被首次容器排序重置
+	select_tab.call_deferred(0, false)
+	build_focus_nav()
+	# Tab 按钮确认键触发选中
+	for i in tabs.size():
+		tabs[i].pressed.connect(_on_tab_pressed.bind(i))
+	exit_button.pressed.connect(_on_exit_pressed)
+
+
+func _on_tab_pressed(idx: int) -> void:
+	# 遥控器确认键在 Tab 上的响应：切换选中态，保证 ui_accept 有实际行为
+	select_tab(idx, true)
+
+
+# ---------- 外观资源（一次性创建，运行期零分配） ----------
+
+func _build_styles() -> void:
+	_style_tab_normal = StyleBoxFlat.new()
+	_style_tab_normal.bg_color = Color(0.12, 0.13, 0.16, 0.95)
+	_style_tab_normal.set_corner_radius_all(30)
+	_style_tab_normal.content_margin_left = 24
+	_style_tab_normal.content_margin_right = 24
+
+	_style_tab_selected = StyleBoxFlat.new()
+	_style_tab_selected.bg_color = Color(1, 1, 1, 1)
+	_style_tab_selected.set_corner_radius_all(30)
+	_style_tab_selected.content_margin_left = 24
+	_style_tab_selected.content_margin_right = 24
+
+	# 焦点样式：亮黄描边，全桌板通用（电视端焦点必须清晰可见）
+	_style_focus = StyleBoxFlat.new()
+	_style_focus.bg_color = Color(1, 1, 1, 0.06)
+	_style_focus.border_color = Color(1, 0.85, 0.2, 1)
+	_style_focus.set_border_width_all(4)
+	_style_focus.set_corner_radius_all(10)
+
+	for t in tabs:
+		t.add_theme_stylebox_override("focus", _style_focus)
+	exit_button.add_theme_stylebox_override("focus", _style_focus)
+
+	# 列表单元格样式：普通（深底）/ 按下（提亮，提供点击反馈）/ 无信号框（1px 白边 + 深色半透明底）
+	_style_cell_normal = StyleBoxFlat.new()
+	_style_cell_normal.bg_color = Color(0.12, 0.13, 0.16, 0.95)
+	_style_cell_normal.set_corner_radius_all(10)
+
+	_style_cell_pressed = StyleBoxFlat.new()
+	_style_cell_pressed.bg_color = Color(0.34, 0.36, 0.42, 1.0)
+	_style_cell_pressed.set_corner_radius_all(10)
+
+	_style_cell_no_signal = StyleBoxFlat.new()
+	_style_cell_no_signal.bg_color = Color(0.06, 0.07, 0.09, 0.55)
+	_style_cell_no_signal.border_color = Color(1, 1, 1, 1)
+	_style_cell_no_signal.set_border_width_all(1)
+	_style_cell_no_signal.set_corner_radius_all(10)
+
+
+## 为每个 Tab 创建独立 Label 子节点承载文字。
+## 真机实证 Godot 4 Button 的 font_color 主题 override 在 Android 上不生效（StyleBox 生效但文字色失效），
+## 故用 Label 子节点直接控制颜色，彻底绕过 Button 主题系统。
+func _build_tab_labels() -> void:
+	for t in tabs:
+		var lbl := Label.new()
+		lbl.text = t.text
+		t.text = ""  # 清空 Button 原生文字，避免双重渲染
+		lbl.name = "TabLabel"
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE  # 不拦截按钮点击
+		# 锚点居中 + 全铺，Label 内文字居中
+		lbl.anchor_left = 0.0
+		lbl.anchor_top = 0.0
+		lbl.anchor_right = 1.0
+		lbl.anchor_bottom = 1.0
+		lbl.offset_left = 0.0
+		lbl.offset_top = 0.0
+		lbl.offset_right = 0.0
+		lbl.offset_bottom = 0.0
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		lbl.add_theme_font_size_override("font_size", 28)
+		t.add_child(lbl)
+		t.set_meta("tab_label", lbl)
+
+
+func _build_noise_texture() -> void:
+	var noise := FastNoiseLite.new()
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX
+	noise.frequency = 0.35
+	var img := Image.create(NOISE_SIZE, NOISE_SIZE, false, Image.FORMAT_L8)
+	for y in NOISE_SIZE:
+		for x in NOISE_SIZE:
+			var v := noise.get_noise_2d(float(x), float(y)) * 0.5 + 0.5
+			img.set_pixel(x, y, Color(v, v, v))
+	noise_rect.texture = ImageTexture.create_from_image(img)
+	noise_rect.modulate = Color(1, 1, 1, NOISE_ALPHA)
+
+
+## 按分类重建列表（数据源：ItemsDB / data/items.json）
+## 注意：queue_free 延迟到帧末，须先 remove_child 立即摘出，防同帧残留
+func _rebuild_items(category_id: String) -> void:
+	if _built_category == category_id and item_list.get_child_count() > 0:
+		return
+	_built_category = category_id
+	var t0 := Time.get_ticks_msec()
+
+	# 性能要点（真机实测）：
+	# 1) 用普通 Control（非 GridContainer）按绝对坐标排布，避免容器每次 add_child 触发 O(n) 重排；
+	# 2) 单元格逐个 add_child（真机约 0.9ms/格，481 格约 0.4~0.5s），
+	#    切忌先离树构建再整批挂载——批量 ENTER_TREE 实测退化到 20ms/格（10 秒级卡顿）。
+	for c in item_list.get_children():
+		item_list.remove_child(c)
+		c.queue_free()
+	var t_clear := Time.get_ticks_msec() - t0
+
+	var data := ItemsDB.get_items(category_id)
+	var rows := ceili(float(data.size()) / GRID_COLUMNS)
+	# 内容总尺寸：ScrollContainer 据此计算滚动范围（Control 按绝对坐标排布子项）
+	item_list.custom_minimum_size = Vector2(GRID_COLUMNS * CELL_SIZE.x, rows * CELL_SIZE.y)
+	for k in _tp:
+		_tp[k] = 0
+	var tb := Time.get_ticks_msec()
+	var idx := 0
+	for it in data:
+		var cell := _make_item_cell(it, idx)
+		idx += 1
+		var ta := Time.get_ticks_msec()
+		item_list.add_child(cell)
+		_tp["grid"] += Time.get_ticks_msec() - ta
+	var t_build := Time.get_ticks_msec() - tb
+
+	var tc := Time.get_ticks_msec()
+	_collect_focusables()
+	_set_focus_enabled(state == State.SHOWN)
+	var t_aux := Time.get_ticks_msec() - tc
+
+	print("[BoardPanel] 列表重建 category=%s count=%d 耗时=%dms | btn=%d lbl=%d font=%d attach=%d grid=%d clear=%d aux=%d build=%d" % [
+		category_id, data.size(), Time.get_ticks_msec() - t0,
+		_tp["btn"], _tp["lbl"], _tp["font"], _tp["attach"], _tp["grid"],
+		t_clear, t_aux, t_build
+	])
+
+
+## 单元格：Emoji 用字形（彩色优先/单色兜底），无信号框用 1px 白边 + 深底 + 居中文字
+## 索引决定格子在网格中的绝对位置（ItemList 为普通 Control，不参与容器排布）
+func _make_item_cell(item: Dictionary, index: int) -> Button:
+	var t_start := Time.get_ticks_msec()
+	var render := String(item.get("render", "rect"))
+	var b := Button.new()
+	b.custom_minimum_size = CELL_SIZE
+	b.size = CELL_SIZE
+	b.position = Vector2((index % GRID_COLUMNS) * CELL_SIZE.x, (index / GRID_COLUMNS) * CELL_SIZE.y)
+	b.focus_mode = Control.FOCUS_ALL
+	var normal := _style_cell_no_signal if render == "no_signal" else _style_cell_normal
+	b.add_theme_stylebox_override("normal", normal)
+	b.add_theme_stylebox_override("hover", normal)
+	b.add_theme_stylebox_override("pressed", _style_cell_pressed)
+	b.add_theme_stylebox_override("focus", _style_focus)
+	b.focus_entered.connect(_on_item_focus_entered.bind(b))
+	b.pressed.connect(_on_item_pressed.bind(item))
+	var t_btn := Time.get_ticks_msec()
+
+	var lbl := Label.new()
+	lbl.name = "CellLabel"
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl.anchor_right = 1.0
+	lbl.anchor_bottom = 1.0
+	lbl.offset_left = 0.0
+	lbl.offset_top = 0.0
+	lbl.offset_right = 0.0
+	lbl.offset_bottom = 0.0
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	var t_lbl := Time.get_ticks_msec()
+
+	if render == "glyph":
+		var font := EmojiFont.get_font()
+		if font != null:
+			lbl.text = String(item.get("asset", ""))
+			lbl.add_theme_font_override("font", font)
+			lbl.add_theme_font_size_override("font_size", 34)
+		else:
+			# 字体全不可用：回退中文名，避免豆腐块
+			lbl.text = String(item.get("name", ""))
+			lbl.add_theme_font_size_override("font_size", 20)
+			lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	else:
+		lbl.text = String(item.get("name", "无信号"))
+		lbl.add_theme_font_size_override("font_size", 24)
+		lbl.add_theme_color_override("font_color", Color(1, 1, 1, 1))
+	var t_font := Time.get_ticks_msec()
+
+	b.add_child(lbl)
+	_tp["btn"] += t_btn - t_start
+	_tp["lbl"] += t_lbl - t_btn
+	_tp["font"] += t_font - t_lbl
+	_tp["attach"] += Time.get_ticks_msec() - t_font
+	return b
+
+
+func _on_item_pressed(item: Dictionary) -> void:
+	# 点击条目只派发生成事件，桌板保持呼出（开发书 §11.2）
+	item_activated.emit(item)
+
+
+# ---------- 呼出 / 收起 ----------
+
+func toggle() -> void:
+	match state:
+		State.HIDDEN:
+			open()
+		State.SHOWN:
+			close()
+		# ANIMATING：吞掉重复触发，防状态错乱
+
+
+func open() -> void:
+	if state != State.HIDDEN:
+		return
+	state = State.ANIMATING
+	# 呼出时重刷选中样式：_ready 期布局未就绪，scale 会被首次容器排序重置
+	select_tab(current_tab, false)
+	_kill_tween()
+	_tween = create_tween()
+	_tween.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	_tween.tween_property(self, "offset_top", -float(BOARD_HEIGHT), ANIM_DURATION)
+	_tween.finished.connect(_on_open_finished)
+
+
+func close() -> void:
+	if state != State.SHOWN:
+		return
+	state = State.ANIMATING
+	_kill_tween()
+	_set_focus_enabled(false)  # 动画开始即锁焦点，防中途误触
+	tabs[current_tab].release_focus()
+	_tween = create_tween()
+	_tween.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	_tween.tween_property(self, "offset_top", 0.0, ANIM_DURATION)
+	_tween.finished.connect(_on_close_finished)
+
+
+func _on_open_finished() -> void:
+	state = State.SHOWN
+	_set_focus_enabled(true)  # 动画结束才恢复交互（§10.1）
+	tabs[current_tab].grab_focus()
+
+
+func _on_close_finished() -> void:
+	state = State.HIDDEN
+
+
+func _kill_tween() -> void:
+	if _tween and _tween.is_valid():
+		_tween.kill()
+
+
+# ---------- Tab 切换 ----------
+
+func select_tab(idx: int, animate: bool = true) -> void:
+	current_tab = idx
+	for i in tabs.size():
+		var t: Button = tabs[i]
+		var selected := i == idx
+		t.add_theme_stylebox_override("normal", _style_tab_selected if selected else _style_tab_normal)
+		# 文字色通过独立 Label 子节点控制（真机实证 Button 字体色 override 在 Android 无效）
+		var tc := Color(0, 0, 0, 1) if selected else Color(1, 1, 1, 1)
+		var lbl: Label = t.get_meta("tab_label")
+		lbl.add_theme_color_override("font_color", tc)
+		# 选中放大动效：pivot 居中，scale 1.0 ↔ 1.08
+		t.pivot_offset = t.size * 0.5
+		var old_tw = _tab_tweens[i]
+		if old_tw != null and is_instance_valid(old_tw) and old_tw.is_valid():
+			old_tw.kill()
+		var target_scale := Vector2.ONE * (TAB_SCALE_SELECTED if selected else 1.0)
+		if animate:
+			var tw := create_tween()
+			tw.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+			tw.tween_property(t, "scale", target_scale, TAB_TWEEN_TIME)
+			_tab_tweens[i] = tw
+		else:
+			t.scale = target_scale
+
+	# 切换分类：重建列表后刷新可聚焦集合与邻居映射（防止焦点指向已释放节点）
+	_rebuild_items(TAB_CATEGORIES[idx])
+	_collect_focusables()
+	build_focus_nav()
+
+
+# ---------- 手动焦点导航（§13：显式邻居，禁依赖默认寻路） ----------
+
+func build_focus_nav() -> void:
+	# Tab 行：左右互指
+	for i in tabs.size():
+		var t: Button = tabs[i]
+		var left_i := i - 1
+		var right_i := i + 1
+		t.focus_neighbor_left = t.get_path_to(tabs[left_i]) if left_i >= 0 else NodePath("")
+		t.focus_neighbor_right = t.get_path_to(tabs[right_i]) if right_i < tabs.size() else NodePath("")
+
+	var items := item_list.get_children()
+	var n := items.size()
+	if n == 0:
+		return
+	var rows := ceili(float(n) / GRID_COLUMNS)
+
+	for i in n:
+		var item: Control = items[i]
+		var row := i / GRID_COLUMNS
+		var col := i % GRID_COLUMNS
+
+		# 左右
+		item.focus_neighbor_left = item.get_path_to(items[i - 1]) if col > 0 else NodePath("")
+		item.focus_neighbor_right = item.get_path_to(items[i + 1]) if col < GRID_COLUMNS - 1 and i + 1 < n else NodePath("")
+		# 上：首行 → 当前 Tab；其余 → 上一行同列
+		if row == 0:
+			item.focus_neighbor_top = item.get_path_to(tabs[current_tab])
+		else:
+			item.focus_neighbor_top = item.get_path_to(items[i - GRID_COLUMNS])
+		# 下：末行 → ExitButton；其余 → 下一行同列
+		var down_i := i + GRID_COLUMNS
+		if row == rows - 1 or down_i >= n:
+			item.focus_neighbor_bottom = item.get_path_to(exit_button)
+		else:
+			item.focus_neighbor_bottom = item.get_path_to(items[down_i])
+
+	# Tab.down → 首行对应列（0/1/2 映射到列 1/4/7，条目不足时钳制到末项）
+	for i in tabs.size():
+		var col_map: int = clampi(i * 3 + 1, 0, mini(GRID_COLUMNS - 1, n - 1))
+		tabs[i].focus_neighbor_bottom = tabs[i].get_path_to(items[col_map])
+
+	# ExitButton.up → 末行中间列
+	var last_row_start := (rows - 1) * GRID_COLUMNS
+	var mid: int = mini(last_row_start + GRID_COLUMNS / 2, n - 1)
+	exit_button.focus_neighbor_top = exit_button.get_path_to(items[mid])
+
+	# 边缘死角映射（开发书 §13.1）：
+	# 1) Emoji Tab 按右 → 退出软件；2) 第一行最右（不足 8 项时取末项）按右 → 退出软件
+	var first_row_last: int = mini(GRID_COLUMNS - 1, n - 1)
+	tabs[2].focus_neighbor_right = tabs[2].get_path_to(exit_button)
+	items[first_row_last].focus_neighbor_right = items[first_row_last].get_path_to(exit_button)
+	# 退出软件 按左 → 第一行最右；按下 → 末行中间（与 up 对称，形成闭环）
+	exit_button.focus_neighbor_left = exit_button.get_path_to(items[first_row_last])
+	exit_button.focus_neighbor_bottom = exit_button.get_path_to(items[mid])
+
+
+# ---------- 焦点辅助 ----------
+
+func _collect_focusables() -> void:
+	_focusables.clear()
+	for t in tabs:
+		_focusables.append(t)
+	for c in item_list.get_children():
+		_focusables.append(c)
+	_focusables.append(exit_button)
+
+
+func _set_focus_enabled(enabled: bool) -> void:
+	var mode := Control.FOCUS_ALL if enabled else Control.FOCUS_NONE
+	for c in _focusables:
+		c.focus_mode = mode
+
+
+## 滚动跟随兜底（§13.2）：焦点项越出可视区则滚动对齐
+func _on_item_focus_entered(ctrl: Control) -> void:
+	var r := ctrl.get_global_rect()
+	var view := content_scroll.get_global_rect()
+	if r.position.y < view.position.y:
+		content_scroll.scroll_vertical -= int(view.position.y - r.position.y)
+	elif r.end.y > view.end.y:
+		content_scroll.scroll_vertical += int(r.end.y - view.end.y)
+
+
+func _on_exit_pressed() -> void:
+	# 阶段二占位：绝不退出；阶段四接 ExitConfirm 弹窗（开发书 §14 分层第 1 层）
+	print("[BoardPanel] 退出功能待开发")
+
+
+# ---------- 临时性能诊断（可见态格子构建成本，定位后整段移除） ----------
+
+## 单节点绘制探针：在 _draw 里用预排版 TextLine 画 80 格（≈可视区规模）
+class BenchDrawer:
+	extends Control
+	var lines: Array = []
+	var frames := 0
+	var worst_ms := 0
+
+	func _process(_delta: float) -> void:
+		queue_redraw()
+
+	func _draw() -> void:
+		if lines.is_empty():
+			return
+		var t := Time.get_ticks_msec()
+		for i in mini(80, lines.size()):
+			var tl: TextLine = lines[i]
+			tl.draw(get_canvas_item(), Vector2((i % 8) * 200, (i / 8) * 52), Color(1, 1, 1, 1))
+		if frames > 3:
+			worst_ms = maxi(worst_ms, Time.get_ticks_msec() - t)
+		frames += 1
+
+## 变体矩阵（逐个 add_child 到已入树的普通 Control 宿主）：
+## 0=裸 Control 1=Control+空 Label 2=Control+中文 Label 3=Control+Emoji Label
+## 4=Button(样式) 5=Button+Emoji Label（真实单元格）
+func _bench_variant(host: Control, n: int, kind: int, data: Array, emoji_font: Font) -> int:
+	var t0 := Time.get_ticks_msec()
+	for i in n:
+		var node: Control
+		if kind == 4 or kind == 5:
+			var b := Button.new()
+			b.add_theme_stylebox_override("normal", _style_cell_normal)
+			b.add_theme_stylebox_override("pressed", _style_cell_pressed)
+			b.add_theme_stylebox_override("focus", _style_focus)
+			node = b
+		else:
+			node = Control.new()
+		node.custom_minimum_size = CELL_SIZE
+		node.size = CELL_SIZE
+		node.position = Vector2((i % GRID_COLUMNS) * CELL_SIZE.x, (i / GRID_COLUMNS) * CELL_SIZE.y)
+		if kind >= 1:
+			var lbl := Label.new()
+			lbl.anchor_right = 1.0
+			lbl.anchor_bottom = 1.0
+			lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			if kind == 2:
+				lbl.text = String(data[i].get("name", ""))
+				lbl.add_theme_font_size_override("font_size", 20)
+			elif kind == 3 or kind == 5:
+				lbl.text = String(data[i].get("asset", ""))
+				lbl.add_theme_font_size_override("font_size", 34)
+				if emoji_font != null:
+					lbl.add_theme_font_override("font", emoji_font)
+			else:
+				lbl.add_theme_font_size_override("font_size", 34)
+			node.add_child(lbl)
+		host.add_child(node)
+	return Time.get_ticks_msec() - t0
+
+
+func _bench_cells() -> void:
+	var data := ItemsDB.get_items("emoji")
+	var n := 120
+	var emoji_font := EmojiFont.get_font()
+	var host := Control.new()
+	host.custom_minimum_size = Vector2(GRID_COLUMNS * CELL_SIZE.x, ceili(float(n) / GRID_COLUMNS) * CELL_SIZE.y)
+	host.size = host.custom_minimum_size
+	get_parent().add_child(host)
+
+	var a: Array = []
+	for k in 6:
+		a.append(_bench_variant(host, n, k, data, emoji_font))
+	print("[BenchA 大场景 tree_cells=%d] n=%d bare=%d emptyLbl=%d cjkLbl=%d emojiLbl=%d button=%d cell=%d" % [
+		item_list.get_child_count(), n, a[0], a[1], a[2], a[3], a[4], a[5]
+	])
+
+	# 清空大列表后再测一遍：用于判定「加入树的单格成本是否随场景节点总数增长」
+	for c in item_list.get_children():
+		item_list.remove_child(c)
+		c.queue_free()
+	for c in host.get_children():
+		host.remove_child(c)
+		c.queue_free()
+	var b: Array = []
+	for k in 6:
+		b.append(_bench_variant(host, n, k, data, emoji_font))
+	print("[BenchB 小场景 tree_cells=%d] n=%d bare=%d emptyLbl=%d cjkLbl=%d emojiLbl=%d button=%d cell=%d" % [
+		item_list.get_child_count(), n, b[0], b[1], b[2], b[3], b[4], b[5]
+	])
+
+	# C：TextLine 预排版成本（若廉价 → 预排版 + 单节点绘制可行）
+	var t1 := Time.get_ticks_msec()
+	var lines: Array = []
+	for it in data:
+		var tl := TextLine.new()
+		tl.add_string(String(it.get("asset", "")), emoji_font, 34)
+		lines.append(tl)
+	print("[BenchC 预排版] count=%d TextLine=%dms" % [data.size(), Time.get_ticks_msec() - t1])
+
+	# D：只排版不入树的 Label（判定成本是否来自 ENTER_TREE 而非 shaping）
+	var t2 := Time.get_ticks_msec()
+	var off: Array = []
+	for i in n:
+		var lbl := Label.new()
+		lbl.text = String(data[i].get("asset", ""))
+		if emoji_font != null:
+			lbl.add_theme_font_override("font", emoji_font)
+		lbl.add_theme_font_size_override("font_size", 34)
+		off.append(lbl)
+	print("[BenchD 离线Label] n=%d 不入树=%dms" % [n, Time.get_ticks_msec() - t2])
+	for l in off:
+		l.free()
+
+	# E：单节点 _draw 绘制 80 格（预排版 TextLine）的每帧最差耗时
+	var drawer := BenchDrawer.new()
+	drawer.lines = lines
+	drawer.size = Vector2(GRID_COLUMNS * CELL_SIZE.x, ceili(float(n) / GRID_COLUMNS) * CELL_SIZE.y)
+	host.add_child(drawer)
+	for i in 30:
+		await get_tree().process_frame
+	print("[BenchE 单节点绘制] 80格 每帧最差=%dms frames=%d" % [drawer.worst_ms, drawer.frames])
+
+	host.queue_free()

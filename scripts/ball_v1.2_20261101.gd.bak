@@ -1,0 +1,74 @@
+extends CharacterBody2D
+## 游走物体：零重力、无镜面反射、边缘随机扰动（开发书 §7.2 / §9.2）
+## v1.1：速度区间下调 60~200（更悠闲）；速度模长锁定 target_speed，全程无衰减
+
+# ---- 关键常量（与 main.gd 同源，禁散落魔法数字）----
+const VIEWPORT_SIZE := Vector2(1920, 1080)
+const BORDER_MARGIN := 16.0
+const SPEED_MIN := 60.0
+const SPEED_MAX := 200.0
+const PERTURB_ANGLE := PI / 12.0  # ±15°
+
+var wander_velocity: Vector2 = Vector2.ZERO
+var target_speed: float = 0.0  # 生成时锁定的速度模长，全程不变
+var half_size := Vector2(32, 32)  # 红方块 64x64 的半尺寸
+
+@onready var visual: ColorRect = $Visual
+
+
+func _ready() -> void:
+	randomize_velocity()
+
+
+## kind 预留给阶段三："red_square" | "no_signal" | "emoji"
+func setup(kind: String = "red_square") -> void:
+	match kind:
+		"red_square", _:
+			visual.color = Color(0.9, 0.15, 0.15, 1.0)
+
+
+func randomize_velocity() -> void:
+	var angle := randf_range(0.0, TAU)
+	target_speed = randf_range(SPEED_MIN, SPEED_MAX)
+	wander_velocity = Vector2.from_angle(angle) * target_speed
+
+
+## 边界矩形：16px 内缩，防贴边裁切（开发书 §7.4）
+func get_play_rect() -> Rect2:
+	return Rect2(
+		Vector2(BORDER_MARGIN, BORDER_MARGIN),
+		VIEWPORT_SIZE - Vector2(BORDER_MARGIN, BORDER_MARGIN) * 2.0
+	)
+
+
+func _physics_process(delta: float) -> void:
+	# 1. 自管坐标积分（不依赖物理引擎碰撞/重力）
+	position += wander_velocity * delta
+
+	# 2. 边界检测 + 随机扰动（开发书 §9.2 算法）
+	var rect := get_play_rect()
+	var bounced := false
+
+	if position.x - half_size.x < rect.position.x:
+		position.x = rect.position.x + half_size.x
+		wander_velocity.x = absf(wander_velocity.x)
+		bounced = true
+	elif position.x + half_size.x > rect.end.x:
+		position.x = rect.end.x - half_size.x
+		wander_velocity.x = -absf(wander_velocity.x)
+		bounced = true
+
+	if position.y - half_size.y < rect.position.y:
+		position.y = rect.position.y + half_size.y
+		wander_velocity.y = absf(wander_velocity.y)
+		bounced = true
+	elif position.y + half_size.y > rect.end.y:
+		position.y = rect.end.y - half_size.y
+		wander_velocity.y = -absf(wander_velocity.y)
+		bounced = true
+
+	if bounced:
+		# 角度随机偏转 ±15°，确保非镜面反射、轨迹不循环
+		wander_velocity = wander_velocity.rotated(randf_range(-PERTURB_ANGLE, PERTURB_ANGLE))
+		# 速度模长锁定：任意角度碰撞偏转后，速率恒等于初始 target_speed，无衰减
+		wander_velocity = wander_velocity.normalized() * target_speed

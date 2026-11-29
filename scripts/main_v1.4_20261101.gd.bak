@@ -1,0 +1,73 @@
+extends Node2D
+## 根控制：输入分发（含返回键全局拦截）、游走物体生成与上限管理（开发书 §14/§19.1）
+## v1.2 阶段二：ui_cancel 分层拦截——桌板收起态呼出 / 呼出态收起，绝不退出
+
+# ---- 关键常量 ----
+const VIEWPORT_SIZE := Vector2(1920, 1080)
+const MAX_BALLS := 120
+const SPAWN_AREA_RATIO := 0.8  # 中心 80% 区域随机生成
+
+const BALL_SCENE := preload("res://scenes/ball/ball.tscn")
+
+@onready var ball_container: Node2D = $WorldLayer/BallContainer
+@onready var board_panel: Control = $UILayer/BoardPanel
+
+
+func _ready() -> void:
+	randomize()
+	# 关键：关闭引擎对 GO_BACK_REQUEST 的默认 quit 行为，否则脚本层拦截无效（真机四轮实证）
+	get_tree().quit_on_go_back = false
+
+
+## 返回键全局拦截（开发书 §14）——Android 真机实证结论：
+## 1) BACK 键事件 = Key::BACK(4194376)，不在 ui_cancel 映射内
+## 2) 真正导致退出的是 Activity.onBackPressed → GodotLib.back() → WINDOW_EVENT_GO_BACK_REQUEST，
+##    未处理时引擎直接 quit；脚本层 set_input_as_handled 拦截键事件无法阻止
+## 3) 正确处理点 = NOTIFICATION_WM_GO_BACK_REQUEST 通知；键事件放行（其自身不触发退出）
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		board_panel.toggle()
+		get_viewport().set_input_as_handled()
+
+
+func _input(event: InputEvent) -> void:
+	if event.is_echo():
+		return
+	# 编辑器 Escape / 手柄 B 键 → 桌板切换（Android 端 BACK 不走此通道，防双击切换）
+	if event.is_action_pressed("ui_cancel"):
+		board_panel.toggle()
+		get_viewport().set_input_as_handled()
+		return
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	# 过滤长按连发，只处理按下沿（开发书 §6.1）
+	if event.is_echo():
+		return
+
+	if event.is_action_pressed("ui_accept"):
+		# 桌板呼出态：确认键归桌板焦点体系消费，不生成红方块（开发书 §6.1 消费规则）
+		if board_panel.state == board_panel.State.SHOWN:
+			return
+		spawn_red_square()
+		get_viewport().set_input_as_handled()
+		return
+
+
+## 生成红方块：中心 80% 区域随机落点；超上限淘汰最旧（开发书 §9.1 / §9.3）
+## 注意：queue_free 延迟到帧末，须先 remove_child 立即减计数，防同帧连发突破上限
+func spawn_red_square() -> void:
+	if ball_container.get_child_count() >= MAX_BALLS:
+		var oldest := ball_container.get_child(0)
+		ball_container.remove_child(oldest)
+		oldest.queue_free()
+
+	var ball := BALL_SCENE.instantiate()
+	var margin := VIEWPORT_SIZE * (1.0 - SPAWN_AREA_RATIO) * 0.5
+	var area := VIEWPORT_SIZE * SPAWN_AREA_RATIO
+	ball.position = Vector2(
+		randf_range(margin.x, margin.x + area.x),
+		randf_range(margin.y, margin.y + area.y)
+	)
+	ball_container.add_child(ball)
+	ball.setup("red_square")

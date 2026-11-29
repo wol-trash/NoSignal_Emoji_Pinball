@@ -1,0 +1,214 @@
+[gd_scene format=3 uid="uid://dr0vryoy38n6f"]
+
+[ext_resource type="Script" uid="uid://b7dn7i58bngbv" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="Script" uid="uid://knpyxof13d0f" path="res://scripts/board_panel.gd" id="2_board"]
+[ext_resource type="Script" uid="uid://ds01n61d2irv2" path="res://scripts/exit_confirm.gd" id="3_exit"]
+[ext_resource type="Script" uid="uid://bqb21hu6svixd" path="res://scripts/attr_panel.gd" id="4_attr"]
+[ext_resource type="Script" uid="uid://by5uenfg7lwcu" path="res://scripts/confirm_dialog.gd" id="5_confirm"]
+[ext_resource type="Script" uid="uid://ra1say6qhvq6" path="res://scripts/settings_panel.gd" id="6_settings"]
+[ext_resource type="Script" uid="uid://c62nncejynym4" path="res://scripts/resolution_panel.gd" id="7_resolution"]
+[ext_resource type="Script" uid="uid://biemcby2pge2i" path="res://scripts/tutorial_panel.gd" id="8_tutorial"]
+[ext_resource type="Script" uid="uid://bqxfitxugrtv1" path="res://scripts/about_panel.gd" id="9_about"]
+[ext_resource type="Script" uid="uid://0xiyj3o7jnm3" path="res://scripts/launch_overlay.gd" id="10_launch"]
+
+[node name="Main" type="Node2D" unique_id=1151585296]
+script = ExtResource("1_main")
+
+[node name="Background" type="ColorRect" parent="." unique_id=1553441809]
+offset_right = 1920.0
+offset_bottom = 1080.0
+color = Color(0, 0, 0, 1)
+
+[node name="WorldLayer" type="CanvasLayer" parent="." unique_id=2046014355]
+
+[node name="BallContainer" type="Node2D" parent="WorldLayer" unique_id=446426997]
+
+[node name="UILayer" type="CanvasLayer" parent="." unique_id=915966501]
+layer = 10
+
+[node name="BoardPanel" type="Control" parent="UILayer" unique_id=535852556]
+layout_mode = 3
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 0
+script = ExtResource("2_board")
+
+[node name="BoardBackground" type="ColorRect" parent="UILayer/BoardPanel" unique_id=1071827308]
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+color = Color(0.1, 0.11, 0.14, 0.6)
+
+[node name="NoiseRect" type="TextureRect" parent="UILayer/BoardPanel" unique_id=852134660]
+modulate = Color(1, 1, 1, 0.05)
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+stretch_mode = 1
+
+[node name="TabBar" type="HBoxContainer" parent="UILayer/BoardPanel" unique_id=1982995639]
+layout_mode = 0
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -340.0
+offset_top = 14.0
+offset_right = 340.0
+offset_bottom = 74.0
+theme_override_constants/separation = 40
+alignment = 1
+
+[node name="TabAll" type="Button" parent="UILayer/BoardPanel/TabBar" unique_id=1047476552]
+custom_minimum_size = Vector2(200, 60)
+layout_mode = 2
+text = "全部"
+
+[node name="TabTV" type="Button" parent="UILayer/BoardPanel/TabBar" unique_id=343336874]
+custom_minimum_size = Vector2(200, 60)
+layout_mode = 2
+text = "电视"
+
+[node name="TabEmoji" type="Button" parent="UILayer/BoardPanel/TabBar" unique_id=1820126158]
+custom_minimum_size = Vector2(200, 60)
+layout_mode = 2
+text = "Emoji"
+
+[node name="TabApp" type="Button" parent="UILayer/BoardPanel/TabBar" unique_id=970470200]
+custom_minimum_size = Vector2(200, 60)
+layout_mode = 2
+text = "应用"
+
+[node name="ContentScroll" type="ScrollContainer" parent="UILayer/BoardPanel" unique_id=2056692112]
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 40.0
+offset_top = 88.0
+offset_right = -40.0
+offset_bottom = -8.0
+follow_focus = true
+horizontal_scroll_mode = 0
+
+[node name="ItemList" type="Control" parent="UILayer/BoardPanel/ContentScroll" unique_id=2045598745]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="SettingsButton" type="Button" parent="UILayer/BoardPanel" unique_id=79701984]
+layout_mode = 0
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -440.0
+offset_top = 16.0
+offset_right = -240.0
+offset_bottom = 66.0
+text = "设置"
+
+[node name="ExitButton" type="Button" parent="UILayer/BoardPanel" unique_id=605685806]
+layout_mode = 0
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -230.0
+offset_top = 16.0
+offset_right = -30.0
+offset_bottom = 66.0
+text = "退出软件"
+
+[node name="HintLabel" type="Label" parent="UILayer" unique_id=1656351670]
+modulate = Color(1, 1, 1, 0.85)
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -500.0
+offset_top = -60.0
+offset_right = 500.0
+offset_bottom = 60.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.75)
+theme_override_constants/outline_size = 5
+theme_override_font_sizes/font_size = 72
+text = "按退出键打开桌板"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="LaunchOverlay" type="Control" parent="UILayer" unique_id=1342587196]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("10_launch")
+
+[node name="ModalLayer" type="CanvasLayer" parent="." unique_id=256490275]
+layer = 20
+
+[node name="ExitConfirm" type="Control" parent="ModalLayer" unique_id=1317662637]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("3_exit")
+
+[node name="AttrPanel" type="Control" parent="ModalLayer" unique_id=456182587]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("4_attr")
+
+[node name="SettingsPanel" type="Control" parent="ModalLayer" unique_id=658015836]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("6_settings")
+
+[node name="ResolutionPanel" type="Control" parent="ModalLayer" unique_id=1306389286]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("7_resolution")
+
+[node name="AboutPanel" type="Control" parent="ModalLayer" unique_id=1510214919]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("9_about")
+
+[node name="TutorialPanel" type="Control" parent="ModalLayer" unique_id=1998321113]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("8_tutorial")
+
+[node name="ConfirmDialog" type="Control" parent="ModalLayer" unique_id=286275047]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("5_confirm")
