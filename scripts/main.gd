@@ -241,8 +241,8 @@ func _can_adjust(ball: Node2D) -> bool:
 
 
 func _focused_ball() -> Node2D:
-	var owner := get_viewport().gui_get_focus_owner()
-	var node: Node = owner
+	var focus_owner := get_viewport().gui_get_focus_owner()
+	var node: Node = focus_owner
 	while node != null:
 		if node.get_parent() == ball_container:
 			return node as Node2D
@@ -363,9 +363,9 @@ func _set_ball_focus_enabled(enabled: bool) -> void:
 		and not _any_modal_open()
 	)
 	if not board_enabled:
-		var owner := get_viewport().gui_get_focus_owner()
-		if owner != null and board_panel.is_ancestor_of(owner):
-			owner.release_focus()
+		var focus_owner := get_viewport().gui_get_focus_owner()
+		if focus_owner != null and board_panel.is_ancestor_of(focus_owner):
+			focus_owner.release_focus()
 	board_panel._set_focus_enabled(board_enabled)
 
 

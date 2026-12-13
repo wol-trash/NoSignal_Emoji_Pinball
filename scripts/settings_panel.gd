@@ -64,9 +64,9 @@ func set_focus_enabled(enabled: bool) -> void:
 	for row in _rows:
 		row.btn.focus_mode = mode
 	if not enabled:
-		var owner := get_viewport().gui_get_focus_owner()
-		if owner != null and is_ancestor_of(owner):
-			owner.release_focus()
+		var focus_owner := get_viewport().gui_get_focus_owner()
+		if focus_owner != null and is_ancestor_of(focus_owner):
+			focus_owner.release_focus()
 
 
 func _focus_first() -> void:
