@@ -904,6 +904,12 @@ func build_focus_nav() -> void:
 	exit_button.focus_neighbor_bottom = exit_button.get_path_to(exit_button)
 
 	if n == 0:
+		# 空分类：竖直方向全部收敛到底栏实体按钮，避免残留指向已释放 Cell 的路径。
+		# 不用 NodePath("") 清空——那会退回 Godot 自动寻路，很可能又跳回 Tab，等于没修。
+		# Tab.↓ → 设置（底部有实体、左右上下都不悬空）；Exit.↑ → 设置；设置.↑ 已在上方指回当前 Tab，闭合。
+		for i in tabs.size():
+			tabs[i].focus_neighbor_bottom = tabs[i].get_path_to(settings_button)
+		exit_button.focus_neighbor_top = exit_button.get_path_to(settings_button)
 		last_tab.focus_neighbor_right = last_tab.get_path_to(settings_button)
 		settings_button.focus_neighbor_bottom = settings_button.get_path_to(exit_button)
 		return
