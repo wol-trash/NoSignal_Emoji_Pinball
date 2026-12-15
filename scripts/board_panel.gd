@@ -917,11 +917,9 @@ func build_focus_nav() -> void:
 		# 左右
 		item.focus_neighbor_left = item.get_path_to(items[i - 1]) if col > 0 else NodePath("")
 		item.focus_neighbor_right = item.get_path_to(items[i + 1]) if col < GRID_COLUMNS - 1 and i + 1 < n else NodePath("")
-		# 上：首行 → 按水平位置取最近的底栏控件（Tab / 设置 / 退出）；其余 → 上一行同列
+		# 上：首行 → 当前选中的 Tab；其余 → 上一行同列
 		if row == 0:
-			var vw := get_viewport_rect().size.x
-			var cx := (float(col) + 0.5) / float(GRID_COLUMNS) * vw
-			item.focus_neighbor_top = item.get_path_to(_nearest_bottom_control(cx))
+			item.focus_neighbor_top = item.get_path_to(tabs[current_tab])
 		else:
 			item.focus_neighbor_top = item.get_path_to(items[i - GRID_COLUMNS])
 		# 下：末行 → ExitButton；其余 → 下一行同列
@@ -950,23 +948,6 @@ func build_focus_nav() -> void:
 	exit_button.focus_neighbor_left = exit_button.get_path_to(settings_button)
 	# 设置 按下 → 第一行最右侧（离设置按钮最近，items[7]；不足 8 项时钳制到末项）
 	settings_button.focus_neighbor_bottom = settings_button.get_path_to(items[first_row_last])
-
-
-## 首行按 ↑ 时，在底栏可聚焦控件中取「水平中心距离最近」的一个。
-## 底栏视觉顺序：[全部][TV][Emoji][应用] …… [设置][退出]，因此首行最右侧会落到设置/退出。
-func _nearest_bottom_control(x_center: float) -> Control:
-	var cands: Array = [tabs[0], tabs[1], tabs[2], tabs[3], settings_button, exit_button]
-	var best: Control = cands[0] as Control
-	var best_d := INF
-	for c in cands:
-		var rect: Rect2 = c.get_global_rect()
-		if rect.size.x <= 0.0:
-			continue
-		var d := absf(rect.position.x + rect.size.x * 0.5 - x_center)
-		if d < best_d:
-			best_d = d
-			best = c
-	return best
 
 
 # ---------- 焦点辅助 ----------
